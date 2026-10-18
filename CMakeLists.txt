@@ -28,6 +28,7 @@ add_library(online_game_backend_storage STATIC
     storage/mysql_RAII.cpp
     storage/player_repository.cpp
     storage/redis_client.cpp
+    storage/session_store.cpp
     storage/settlement_repository.cpp
 )
 
@@ -43,6 +44,9 @@ target_link_libraries(online_game_backend_storage
     PRIVATE
         online_game_backend_project_options
 )
+
+add_library(online_game_backend_player_data STATIC player_data/session_service.cpp)
+target_link_libraries(online_game_backend_player_data PUBLIC online_game_backend_storage PRIVATE online_game_backend_project_options)
 
 add_executable(online_game_backend_smoke apps/project_smoke_main.cpp)
 
@@ -114,4 +118,13 @@ if(BUILD_TESTING)
     gtest_discover_tests(
         online_game_backend_settlement_repository_test
     )
+
+    find_package(Threads REQUIRED)
+    add_executable(online_game_backend_session_store_test tests/session_store_test.cpp)
+    target_link_libraries(online_game_backend_session_store_test PRIVATE online_game_backend_project_options online_game_backend_storage GTest::gtest Threads::Threads)
+    gtest_discover_tests(online_game_backend_session_store_test PROPERTIES TIMEOUT 30)
+
+    add_executable(online_game_backend_session_service_test tests/session_service_test.cpp)
+    target_link_libraries(online_game_backend_session_service_test PRIVATE online_game_backend_project_options online_game_backend_player_data GTest::gtest)
+    gtest_discover_tests(online_game_backend_session_service_test)
 endif()

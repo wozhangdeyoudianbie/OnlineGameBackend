@@ -2,6 +2,7 @@
 #include <limits>
 #include <utility>
 
+// 建立 Redis 连接并设置命令超时。
 RedisClient::RedisClient(const std::string &host, int port, timeval timeout)
     : context_(redisConnectWithTimeout(host.c_str(), port, timeout))
 {
@@ -23,29 +24,32 @@ RedisClient::RedisClient(const std::string &host, int port, timeval timeout)
     }
 }
 
+// 返回 Redis 连接是否可用。
 bool RedisClient::ready() const
 {
     return static_cast<bool>(context_);
 }
 
+// 返回最近一次连接级错误信息。
 const std::string &RedisClient::error_message() const
 {
     return error_message_;
 }
 
+// 以二进制安全参数执行 Redis 命令并归类结果。
 RedisCommandResult RedisClient::command(const std::vector<std::string> &arguments)
 {
     if (arguments.empty())
     {
-        return {RedisCommandStatus::InvalidArgument, RedisReplyPtr(nullptr), "Redis 命令参数不能为空"};
+        return {RedisCommandStates::InvalidArgument, RedisReplyPtr(nullptr), "Redis 命令参数不能为空"};
     }
     if (arguments.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
     {
-        return {RedisCommandStatus::InvalidArgument, RedisReplyPtr(nullptr), "Redis 命令参数数量超出范围"};
+        return {RedisCommandStates::InvalidArgument, RedisReplyPtr(nullptr), "Redis 命令参数数量超出范围"};
     }
     if (!context_)
     {
-        return {RedisCommandStatus::Unavailable, RedisReplyPtr(nullptr), "Redis 连接当前不可用"};
+        return {RedisCommandStates::Unavailable, RedisReplyPtr(nullptr), "Redis 连接当前不可用"};
     }
     std::vector<const char *> argument_data;
     std::vector<size_t> argument_lengths;
@@ -68,7 +72,7 @@ RedisCommandResult RedisClient::command(const std::vector<std::string> &argument
         }
         error_message_ = message;
         context_.reset();
-        return {RedisCommandStatus::Unavailable, RedisReplyPtr(nullptr), std::move(message)};
+        return {RedisCommandStates::Unavailable, RedisReplyPtr(nullptr), std::move(message)};
     }
     if (reply->type == REDIS_REPLY_ERROR)
     {
@@ -78,7 +82,7 @@ RedisCommandResult RedisClient::command(const std::vector<std::string> &argument
             message += "：";
             message.append(reply->str, reply->len);
         }
-        return {RedisCommandStatus::RedisError, std::move(reply), std::move(message)};
+        return {RedisCommandStates::RedisError, std::move(reply), std::move(message)};
     }
-    return {RedisCommandStatus::Ok, std::move(reply), ""};
+    return {RedisCommandStates::Ok, std::move(reply), ""};
 }
