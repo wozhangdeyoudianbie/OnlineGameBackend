@@ -1,7 +1,7 @@
 #pragma once
 
-#include "storage/player_repository.h"
-#include "storage/session_store.h"
+#include "storage/mysql/player_repository.h"
+#include "storage/redis/session_store.h"
 #include <cstdint>
 #include <string>
 

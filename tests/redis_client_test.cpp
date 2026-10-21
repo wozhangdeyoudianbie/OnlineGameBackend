@@ -1,4 +1,4 @@
-#include "storage/redis_client.h"
+#include "storage/redis/redis_client.h"
 #include <gtest/gtest.h>
 #include <chrono>
 #include <cstdlib>

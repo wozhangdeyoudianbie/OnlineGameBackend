@@ -1,4 +1,4 @@
-#include "storage/mysql_RAII.h"
+#include "storage/mysql/mysql_RAII.h"
 #include <mysql.h>
 #include <array>
 #include <cstdlib>
@@ -13,12 +13,16 @@ namespace
     constexpr const char *kDefaultDatabaseName = "online_game_backend";
     constexpr unsigned int kDatabasePort = 13306U;
     constexpr const char *kLookupSql = "SELECT match_id, state FROM matches WHERE create_request_id = ?";
+
+    // 复制并输出语句错误，关闭职责由 RAII 对象承担。
     int statement_failure(MYSQL_STMT *statement, const char *operation)
     {
         const std::string error_message = mysql_stmt_error(statement);
         std::cerr << "[错误] " << operation << "失败：" << error_message << '\n';
         return 1;
     }
+
+    // 按创建请求 ID 查询比赛 ID 与状态。
     int lookup_match(MYSQL *connection, const std::string &create_request_id)
     {
         MYSQL_STMT *raw_statement = mysql_stmt_init(connection);
@@ -97,6 +101,8 @@ namespace
         }
         return result;
     }
+
+    // 建立数据库连接并在连接有效期内执行查询。
     int run_lookup(const char *database_password, const char *database_name, const std::string &create_request_id)
     {
         MYSQL *raw_connection = mysql_init(nullptr);
@@ -123,6 +129,7 @@ namespace
     }
 }
 
+// 初始化 MySQL 客户端库并执行查询程序。
 int main(int argc, char *argv[])
 {
     if (argc != 2)

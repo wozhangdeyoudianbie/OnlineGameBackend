@@ -1,5 +1,5 @@
-#include "storage/mysql_RAII.h"
-#include "storage/settlement_repository.h"
+#include "storage/mysql/mysql_RAII.h"
+#include "storage/mysql/settlement_repository.h"
 
 #include <errmsg.h>
 #include <gtest/gtest.h>

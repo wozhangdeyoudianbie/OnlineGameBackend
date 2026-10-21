@@ -1,4 +1,4 @@
-#include "storage/session_store.h"
+#include "storage/redis/session_store.h"
 #include <gtest/gtest.h>
 #include <cerrno>
 #include <chrono>

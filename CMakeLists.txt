@@ -25,11 +25,12 @@ target_include_directories(online_game_backend_mysql SYSTEM INTERFACE "${MYSQL_I
 target_link_libraries(online_game_backend_mysql INTERFACE "${MYSQLCLIENT_LIBRARY}")
 
 add_library(online_game_backend_storage STATIC
-    storage/mysql_RAII.cpp
-    storage/player_repository.cpp
-    storage/redis_client.cpp
-    storage/session_store.cpp
-    storage/settlement_repository.cpp
+    storage/mysql/mysql_RAII.cpp
+    storage/mysql/player_repository.cpp
+    storage/mysql/settlement_repository.cpp
+    storage/redis/redis_client.cpp
+    storage/redis/session_store.cpp
+    storage/redis/summary_cache.cpp
 )
 
 target_include_directories(online_game_backend_storage
@@ -45,7 +46,10 @@ target_link_libraries(online_game_backend_storage
         online_game_backend_project_options
 )
 
-add_library(online_game_backend_player_data STATIC player_data/session_service.cpp)
+add_library(online_game_backend_player_data STATIC
+    player_data/session_service.cpp
+    player_data/player_service.cpp
+)
 target_link_libraries(online_game_backend_player_data PUBLIC online_game_backend_storage PRIVATE online_game_backend_project_options)
 
 add_executable(online_game_backend_smoke apps/project_smoke_main.cpp)
@@ -127,4 +131,12 @@ if(BUILD_TESTING)
     add_executable(online_game_backend_session_service_test tests/session_service_test.cpp)
     target_link_libraries(online_game_backend_session_service_test PRIVATE online_game_backend_project_options online_game_backend_player_data GTest::gtest)
     gtest_discover_tests(online_game_backend_session_service_test)
+
+    add_executable(online_game_backend_player_service_test tests/player_service_test.cpp)
+    target_link_libraries(online_game_backend_player_service_test
+        PRIVATE online_game_backend_project_options online_game_backend_player_data GTest::gtest Threads::Threads
+    )
+    gtest_discover_tests(online_game_backend_player_service_test PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
 endif()
+
+include("${PROJECT_SOURCE_DIR}/cmake/SummaryCacheTests.cmake")

@@ -12,6 +12,8 @@ namespace
     constexpr const char *kDefaultDatabaseName = "online_game_backend";
     constexpr unsigned int kDatabasePort = 13306U;
     constexpr const char *kLookupSql = "SELECT create_request_id, state FROM matches WHERE match_id = ?";
+
+    // 关闭预处理语句；失败时输出连接错误。
     bool close_statement(MYSQL *connection, MYSQL_STMT *statement)
     {
         if (mysql_stmt_close(statement) == 0)
@@ -21,12 +23,16 @@ namespace
         std::cerr << "[错误] 关闭 MySQL预处理语句失败：" << mysql_error(connection) << '\n';
         return false;
     }
+
+    // 输出语句错误并关闭预处理语句。
     int statement_failure(MYSQL *connection, MYSQL_STMT *statement, const char *operation)
     {
         std::cerr << "[错误] " << operation << "失败：" << mysql_stmt_error(statement) << '\n';
         close_statement(connection, statement);
         return 1;
     }
+
+    // 按比赛 ID 查询创建请求 ID 与比赛状态。
     int lookup_match_by_id(MYSQL *connection, const std::string &match_id)
     {
         MYSQL_STMT *statement = mysql_stmt_init(connection);
@@ -110,6 +116,7 @@ namespace
     }
 }
 
+// 读取数据库配置并执行比赛 ID 查询。
 int main(int argc, char *argv[])
 {
     if (argc != 2)

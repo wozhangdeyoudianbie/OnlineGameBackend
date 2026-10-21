@@ -1,5 +1,5 @@
 #include "player_data/session_service.h"
-#include "storage/mysql_RAII.h"
+#include "storage/mysql/mysql_RAII.h"
 #include <gtest/gtest.h>
 #include <cstdint>
 #include <cstdlib>

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "storage/player_types.h"
 #include <mysql.h>
 #include <cstdint>
 #include <optional>
@@ -25,13 +26,6 @@ struct RepositoryResult
 {
     RepositoryStates state{RepositoryStates::DataError};
     RepositoryError error;
-};
-
-struct PlayerSummary
-{
-    std::uint64_t player_id{0};
-    std::string created_at;
-    std::optional<std::string> active_match_id;
 };
 
 struct PlayerSummaryResult

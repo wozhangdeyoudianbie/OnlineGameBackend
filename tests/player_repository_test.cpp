@@ -1,5 +1,5 @@
-#include "storage/mysql_RAII.h"
-#include "storage/player_repository.h"
+#include "storage/mysql/mysql_RAII.h"
+#include "storage/mysql/player_repository.h"
 
 #include <gtest/gtest.h>
 #include <mysql.h>
