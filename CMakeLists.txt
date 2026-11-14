@@ -52,6 +52,20 @@ add_library(online_game_backend_player_data STATIC
 )
 target_link_libraries(online_game_backend_player_data PUBLIC online_game_backend_storage PRIVATE online_game_backend_project_options)
 
+add_library(online_game_backend_match_queue STATIC
+    match_queue.cpp
+)
+
+target_include_directories(online_game_backend_match_queue
+    PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+target_link_libraries(online_game_backend_match_queue
+    PRIVATE
+        online_game_backend_project_options
+)
+
 add_executable(online_game_backend_smoke apps/project_smoke_main.cpp)
 
 target_link_libraries(online_game_backend_smoke PRIVATE online_game_backend_project_options)
@@ -124,6 +138,24 @@ if(BUILD_TESTING)
     )
 
     find_package(Threads REQUIRED)
+
+    add_executable(online_game_backend_match_queue_test
+        tests/match_queue_test.cpp
+    )
+
+    target_link_libraries(online_game_backend_match_queue_test
+        PRIVATE
+            online_game_backend_project_options
+            online_game_backend_match_queue
+            GTest::gtest_main
+            Threads::Threads
+    )
+
+    gtest_discover_tests(
+        online_game_backend_match_queue_test
+        PROPERTIES TIMEOUT 30
+    )
+
     add_executable(online_game_backend_session_store_test tests/session_store_test.cpp)
     target_link_libraries(online_game_backend_session_store_test PRIVATE online_game_backend_project_options online_game_backend_storage GTest::gtest Threads::Threads)
     gtest_discover_tests(online_game_backend_session_store_test PROPERTIES TIMEOUT 30)
