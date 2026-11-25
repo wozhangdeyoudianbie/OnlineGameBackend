@@ -25,6 +25,7 @@ target_include_directories(online_game_backend_mysql SYSTEM INTERFACE "${MYSQL_I
 target_link_libraries(online_game_backend_mysql INTERFACE "${MYSQLCLIENT_LIBRARY}")
 
 add_library(online_game_backend_storage STATIC
+    storage/mysql/match_repository.cpp
     storage/mysql/mysql_RAII.cpp
     storage/mysql/player_repository.cpp
     storage/mysql/settlement_repository.cpp
@@ -139,6 +140,24 @@ if(BUILD_TESTING)
 
     find_package(Threads REQUIRED)
 
+    add_executable(online_game_backend_match_repository_test
+        tests/match_repository_test.cpp
+    )
+
+    target_link_libraries(
+        online_game_backend_match_repository_test
+        PRIVATE
+            online_game_backend_project_options
+            online_game_backend_storage
+            GTest::gtest
+            Threads::Threads
+    )
+
+    gtest_discover_tests(
+        online_game_backend_match_repository_test
+        PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE
+    )
+
     add_executable(online_game_backend_match_queue_test
         tests/match_queue_test.cpp
     )
@@ -153,6 +172,23 @@ if(BUILD_TESTING)
 
     gtest_discover_tests(
         online_game_backend_match_queue_test
+        PROPERTIES TIMEOUT 30
+    )
+
+    add_executable(online_game_backend_match_queue_day12_integration_test
+        tests/day12_match_queue_integration_test.cpp
+    )
+
+    target_link_libraries(online_game_backend_match_queue_day12_integration_test
+        PRIVATE
+            online_game_backend_project_options
+            online_game_backend_match_queue
+            GTest::gtest_main
+            Threads::Threads
+    )
+
+    gtest_discover_tests(
+        online_game_backend_match_queue_day12_integration_test
         PROPERTIES TIMEOUT 30
     )
 

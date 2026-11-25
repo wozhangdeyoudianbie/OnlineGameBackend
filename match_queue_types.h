@@ -17,6 +17,13 @@ struct CreationIdentity
     std::uint64_t second_player_id{0};
 };
 
+enum class CreationResolution
+{
+    ConfirmedCreated,
+    ConfirmedNotCreated,
+    OutcomeUnknown
+};
+
 enum class QueueOperationStates
 {
     Queued,
@@ -27,7 +34,10 @@ enum class QueueOperationStates
     OutcomeUnknown,
     ObservationChanged,
     InvalidArgument,
-    InternalError
+    InternalError,
+    NotEnoughPlayers,
+    Assigned,
+    Requeued
 };
 
 struct QueueOperationResult
