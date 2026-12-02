@@ -1,3 +1,4 @@
+#include "lobby/lobby_service.h"
 #include "player_data/player_service.h"
 #include "storage/mysql/mysql_RAII.h"
 #include <gtest/gtest.h>
@@ -221,6 +222,140 @@ namespace
         bool owns_players_{false};
         bool owns_match_{false};
     };
+
+    TEST_F(PlayerServiceTest, JoinQueueRecoversAssignmentAfterLobbyRestart)
+    {
+        MatchQueue queue;
+        MatchRepository matches(connection_.get());
+        PlayerRepository players(connection_.get());
+        SessionService sessions(players, session_store_);
+        LobbyService lobby(sessions, queue, matches);
+        const QueueObservation before = queue.observe(winner_id_);
+        const JoinQueueResult result = lobby.join_queue(winner_id_, token_);
+        ASSERT_EQ(result.states, JoinQueueStates::Assigned) << result.message;
+        ASSERT_TRUE(result.assignment.has_value());
+        EXPECT_EQ(result.assignment->match_id, match_id_);
+        EXPECT_EQ(result.assignment->opponent_player_id, loser_id_);
+        EXPECT_EQ(queue.observe(winner_id_).revision, before.revision);
+    }
+
+    TEST_F(PlayerServiceTest, PairCommitBeforeLobbyRestartRecoversOriginalAssignment)
+    {
+        const std::string match_filter = " WHERE match_id = '" + match_id_ + "'";
+        ASSERT_NO_FATAL_FAILURE(execute("DELETE FROM active_assignments" + match_filter));
+        ASSERT_NO_FATAL_FAILURE(execute("DELETE FROM match_players" + match_filter));
+        ASSERT_NO_FATAL_FAILURE(execute("DELETE FROM matches" + match_filter));
+
+        const std::string loser_session_key = "p2:session:player:" + std::to_string(loser_id_);
+        long long existing_keys = 0;
+        ASSERT_NO_FATAL_FAILURE(read_redis_integer(redis_, {"EXISTS", loser_session_key}, existing_keys));
+        ASSERT_EQ(existing_keys, 0);
+        OwnedRedisKeysCleanup session_cleanup(redis_, {loser_session_key});
+        const OpenSessionResult loser_session = sessions_.open_session(loser_id_, 60000);
+        ASSERT_EQ(loser_session.states, OpenSessionStates::Success) << loser_session.message;
+
+        const std::string create_request_id = "PS-C-" + match_id_;
+        MatchRepository matches(connection_.get());
+        {
+            MatchQueue queue;
+            LobbyService lobby(sessions_, queue, matches);
+            ASSERT_EQ(lobby.join_queue(winner_id_, token_).states, JoinQueueStates::Queued);
+            ASSERT_EQ(lobby.join_queue(loser_id_, loser_session.token).states, JoinQueueStates::Queued);
+
+            const QueueOperationResult paired = queue.try_pair(create_request_id, match_id_);
+            ASSERT_EQ(paired.states, QueueOperationStates::Creating);
+            ASSERT_TRUE(paired.creation.has_value());
+            const CreationIdentity &identity = *paired.creation;
+            ASSERT_EQ(identity.first_player_id, winner_id_);
+            ASSERT_EQ(identity.second_player_id, loser_id_);
+            const CreateMatchRequest request{identity.create_request_id, identity.match_id,
+                                             identity.first_player_id, identity.second_player_id};
+            const CreateMatchResult created = matches.create_match(request);
+            ASSERT_EQ(created.state, CreateMatchStates::Success) << created.error.message;
+            // 在处理创建回执前丢弃旧的 Lobby 和队列。
+        }
+
+        MatchQueue restarted_queue;
+        LobbyService restarted_lobby(sessions_, restarted_queue, matches);
+        const JoinQueueResult recovered = restarted_lobby.join_queue(winner_id_, token_);
+        ASSERT_EQ(recovered.states, JoinQueueStates::Assigned) << recovered.message;
+        ASSERT_TRUE(recovered.assignment.has_value());
+        EXPECT_EQ(recovered.assignment->match_id, match_id_);
+        EXPECT_EQ(recovered.assignment->opponent_player_id, loser_id_);
+        EXPECT_EQ(restarted_queue.try_pair("unexpected-create", "unexpected-match").states,
+                  QueueOperationStates::NotEnoughPlayers);
+        EXPECT_EQ(restarted_queue.try_cancel(restarted_queue.observe(winner_id_)).states,
+                  QueueOperationStates::NotQueued);
+    }
+
+    TEST_F(PlayerServiceTest, MatchLifecycleResumesAndSettlesOnce)
+    {
+        const std::string match_filter = " WHERE match_id = '" + match_id_ + "'";
+        ASSERT_NO_FATAL_FAILURE(execute("DELETE FROM active_assignments" + match_filter));
+        ASSERT_NO_FATAL_FAILURE(execute("DELETE FROM match_players" + match_filter));
+        ASSERT_NO_FATAL_FAILURE(execute("DELETE FROM matches" + match_filter));
+
+        const std::string loser_session_key = "p2:session:player:" + std::to_string(loser_id_);
+        long long existing_keys = 0;
+        ASSERT_NO_FATAL_FAILURE(read_redis_integer(redis_, {"EXISTS", loser_session_key}, existing_keys));
+        ASSERT_EQ(existing_keys, 0);
+        OwnedRedisKeysCleanup session_cleanup(redis_, {loser_session_key});
+        const auto loser_session = sessions_.open_session(loser_id_, 60000);
+        ASSERT_EQ(loser_session.states, OpenSessionStates::Success) << loser_session.message;
+
+        MatchQueue queue;
+        MatchRepository matches(connection_.get());
+        LobbyService lobby(sessions_, queue, matches);
+        ASSERT_EQ(lobby.join_queue(winner_id_, token_).states, JoinQueueStates::Queued);
+        ASSERT_EQ(lobby.join_queue(loser_id_, loser_session.token).states, JoinQueueStates::Queued);
+
+        const auto paired = queue.try_pair("PS-C-" + match_id_, match_id_);
+        ASSERT_EQ(paired.states, QueueOperationStates::Creating);
+        ASSERT_TRUE(paired.creation.has_value());
+        const CreationIdentity &identity = *paired.creation;
+        ASSERT_EQ(identity.first_player_id, winner_id_);
+        ASSERT_EQ(identity.second_player_id, loser_id_);
+        const CreateMatchRequest create{identity.create_request_id, identity.match_id,
+                                        identity.first_player_id, identity.second_player_id};
+        ASSERT_EQ(matches.create_match(create).state, CreateMatchStates::Success);
+        ASSERT_EQ(queue.resolve_creation(identity, CreationResolution::ConfirmedCreated).states,
+                  QueueOperationStates::Assigned);
+
+        // 测试夹具保存 request_。模拟器暂停期间，玩家仍能取回原分配。
+        const auto retry_join = lobby.join_queue(winner_id_, token_);
+        ASSERT_EQ(retry_join.states, JoinQueueStates::Assigned);
+        ASSERT_TRUE(retry_join.assignment.has_value());
+        EXPECT_EQ(retry_join.assignment->match_id, match_id_);
+
+        const auto before = service_.get_player_summary(winner_id_, token_);
+        ASSERT_EQ(before.states, SummaryQueryStates::Success);
+        ASSERT_TRUE(before.summary.has_value());
+        ASSERT_TRUE(before.summary->active_match_id.has_value());
+        EXPECT_EQ(*before.summary->active_match_id, match_id_);
+
+        // 模拟器恢复，重放夹具保留的同一份上报。
+        ASSERT_EQ(service_.report_match_result(request_).settlement_result.state, SettlementStates::Success);
+        ASSERT_EQ(service_.report_match_result(request_).settlement_result.state, SettlementStates::Replayed);
+
+        ASSERT_NO_FATAL_FAILURE(expect_scalar("SELECT win_count FROM players WHERE player_id = " +
+                                              std::to_string(winner_id_), "1"));
+        ASSERT_NO_FATAL_FAILURE(expect_scalar("SELECT loss_count FROM players WHERE player_id = " +
+                                              std::to_string(loser_id_), "1"));
+        EXPECT_EQ(matches.get_pending_assignment(loser_id_).state, GetPendingAssignmentStates::NotFound);
+
+        const auto after = service_.get_player_summary(winner_id_, token_);
+        ASSERT_EQ(after.states, SummaryQueryStates::Success);
+        ASSERT_TRUE(after.summary.has_value());
+        EXPECT_FALSE(after.summary->active_match_id.has_value());
+
+        const auto history = players_.get_match_history(winner_id_);
+        ASSERT_EQ(history.state, RepositoryStates::Success);
+        ASSERT_EQ(history.matches.size(), 1U);
+        EXPECT_EQ(history.matches.front().match_id, match_id_);
+        EXPECT_EQ(history.matches.front().state, 1U);
+
+        EXPECT_EQ(lobby.join_queue(winner_id_, token_).states, JoinQueueStates::Queued);
+    }
 
     TEST_F(PlayerServiceTest, CacheHitWorksWithoutMysqlConnection)
     {

@@ -45,6 +45,15 @@ namespace
         "INSERT INTO active_assignments "
         "(match_id, player_id) "
         "VALUES (?, ?)";
+    constexpr const char *kFindPendingAssignmentSql =
+        "SELECT m.create_request_id, a.match_id, "
+        "CASE WHEN m.state = 0 THEN mp.player_id END "
+        "FROM active_assignments AS a "
+        "JOIN matches AS m ON m.match_id = a.match_id "
+        "LEFT JOIN match_players AS mp "
+        "ON mp.match_id = a.match_id AND mp.player_id <> a.player_id "
+        "WHERE a.player_id = ? "
+        "LIMIT 2";
     constexpr unsigned int kLockWaitTimeoutError = 1205;
     constexpr unsigned int kDeadlockError = 1213;
     constexpr unsigned int kDuplicateEntryError = 1062;
@@ -59,8 +68,8 @@ namespace
     bool is_retryable_error(unsigned int error_code) noexcept
     {
         return error_code == kLockWaitTimeoutError ||
-               error_code == kDeadlockError ||
-               error_code == kDuplicateEntryError;
+            error_code == kDeadlockError ||
+            error_code == kDuplicateEntryError;
     }
 
     // 将 MySQL 错误码转换为创建比赛的错误状态。
@@ -246,6 +255,7 @@ namespace
         return {{}, stored};
     }
 
+    // 按比赛 ID 锁定记录并读取创建请求 ID；不存在时返回 Success + nullopt。
     MatchLookupResult find_match_for_update(MYSQL *connection, const std::string &match_id)
     {
         MYSQL_STMT *new_statement = mysql_stmt_init(connection);
@@ -271,7 +281,6 @@ namespace
             return {statement_failure(statement.get()), std::nullopt};
         }
         MysqlStatementResult result(statement.get());
-
         std::array<char, 64> create_request_id_buffer{};
         unsigned long create_request_id_length = 0;
         bool create_request_id_is_null = false;
@@ -287,7 +296,6 @@ namespace
         {
             return {statement_failure(statement.get()), std::nullopt};
         }
-
         const int fetch_state = mysql_stmt_fetch(statement.get());
         if (fetch_state == MYSQL_NO_DATA)
         {
@@ -386,7 +394,7 @@ namespace
         return lock_player_for_update(connection, second);
     }
 
-    // 调用方须已在当前事务中锁定两名玩家。
+    // 检查两名玩家是否已有活动分配；调用方须已在当前事务中锁定两名玩家。
     StepResult require_no_active_assignments(MYSQL *connection, std::uint64_t first_player_id, std::uint64_t second_player_id)
     {
         MYSQL_STMT *new_statement = mysql_stmt_init(connection);
@@ -413,7 +421,6 @@ namespace
             return statement_failure(statement.get());
         }
         MysqlStatementResult result(statement.get());
-
         unsigned long long player_id = 0;
         bool player_id_is_null = false;
         bool player_id_error = false;
@@ -435,7 +442,6 @@ namespace
         {
             return statement_failure(statement.get());
         }
-
         const int fetch_state = mysql_stmt_fetch(statement.get());
         if (fetch_state == MYSQL_NO_DATA)
         {
@@ -461,11 +467,8 @@ namespace
         return {CreateMatchStates::PlayerAlreadyAssigned, {0, "玩家已有活动分配"}};
     }
 
-    StepResult execute_command(
-        MYSQL *connection,
-        const char *sql,
-        MYSQL_BIND *parameters,
-        my_ulonglong expected_affected_rows)
+    // 预处理、绑定并执行一条写语句，并校验影响行数是否等于预期。
+    StepResult execute_command(MYSQL *connection, const char *sql, MYSQL_BIND *parameters, my_ulonglong expected_affected_rows)
     {
         MYSQL_STMT *new_statement = mysql_stmt_init(connection);
         if (new_statement == nullptr)
@@ -474,48 +477,28 @@ namespace
         }
 
         MysqlStatement statement(new_statement);
-
-        if (mysql_stmt_prepare(
-                statement.get(),
-                sql,
-                static_cast<unsigned long>(std::strlen(sql))) != 0)
+        if (mysql_stmt_prepare(statement.get(), sql, static_cast<unsigned long>(std::strlen(sql))) != 0)
         {
             return statement_failure(statement.get());
         }
-
         if (mysql_stmt_bind_param(statement.get(), parameters) != 0)
         {
             return statement_failure(statement.get());
         }
-
         if (mysql_stmt_execute(statement.get()) != 0)
         {
             return statement_failure(statement.get());
         }
-
-        const my_ulonglong affected_rows =
-            mysql_stmt_affected_rows(statement.get());
-
+        const my_ulonglong affected_rows = mysql_stmt_affected_rows(statement.get());
         if (affected_rows != expected_affected_rows)
         {
-            return {
-                CreateMatchStates::DataError,
-                {
-                    0,
-                    "受影响行数异常：预期 " +
-                        std::to_string(expected_affected_rows) +
-                        "，实际 " +
-                        std::to_string(affected_rows)
-                }
-            };
+            return {CreateMatchStates::DataError, {0, "受影响行数异常：预期 " + std::to_string(expected_affected_rows) + "，实际 " + std::to_string(affected_rows)}};
         }
-
         return {};
     }
 
-    StepResult insert_match(
-        MYSQL *connection,
-        const CreateMatchRequest &request)
+    // 写入比赛及其创建请求 ID，初始状态为未完成。
+    StepResult insert_match(MYSQL *connection, const CreateMatchRequest &request)
     {
         std::string bound_match_id = request.match_id;
         std::string bound_create_request_id = request.create_request_id;
@@ -527,10 +510,8 @@ namespace
         return execute_command(connection, kInsertMatchSql, parameters, 1);
     }
 
-    StepResult insert_match_player(
-        MYSQL *connection,
-        const std::string &match_id,
-        std::uint64_t player_id)
+    // 把一名玩家写入本场比赛的参与者记录。
+    StepResult insert_match_player(MYSQL *connection, const std::string &match_id, std::uint64_t player_id)
     {
         std::string bound_match_id = match_id;
         unsigned long match_id_length = 0;
@@ -541,10 +522,8 @@ namespace
         return execute_command(connection, kInsertMatchPlayerSql, parameters, 1);
     }
 
-    StepResult insert_active_assignment(
-        MYSQL *connection,
-        const std::string &match_id,
-        std::uint64_t player_id)
+    // 为一名玩家写入本场比赛的活动分配。
+    StepResult insert_active_assignment(MYSQL *connection, const std::string &match_id, std::uint64_t player_id)
     {
         std::string bound_match_id = match_id;
         unsigned long match_id_length = 0;
@@ -555,21 +534,24 @@ namespace
         return execute_command(connection, kInsertActiveAssignmentSql, parameters, 1);
     }
 
+    // 校验请求：创建请求 ID 和比赛 ID 非空且各不超过 64 字节，双方玩家 ID 均非 0 且互不相同。
     bool is_valid_request(const CreateMatchRequest &request) noexcept
     {
         return !request.create_request_id.empty() && request.create_request_id.size() <= 64 &&
-               !request.match_id.empty() && request.match_id.size() <= 64 &&
-               request.first_player_id != 0 && request.second_player_id != 0 &&
-               request.first_player_id != request.second_player_id;
+            !request.match_id.empty() && request.match_id.size() <= 64 &&
+            request.first_player_id != 0 && request.second_player_id != 0 &&
+            request.first_player_id != request.second_player_id;
     }
 
+    // 比较比赛 ID 和两名参与者；参与者顺序不影响幂等重放。
     bool same_creation_payload(const StoredCreation &stored, const CreateMatchRequest &request) noexcept
     {
         return stored.match_id == request.match_id &&
-               stored.player_ids[0] == std::min(request.first_player_id, request.second_player_id) &&
-               stored.player_ids[1] == std::max(request.first_player_id, request.second_player_id);
+            stored.player_ids[0] == std::min(request.first_player_id, request.second_player_id) &&
+            stored.player_ids[1] == std::max(request.first_player_id, request.second_player_id);
     }
 
+    // 按请求中的玩家顺序构造供调用方使用的比赛结果。
     CreatedMatch make_created_match(const CreateMatchRequest &request)
     {
         return {request.create_request_id, request.match_id, request.first_player_id, request.second_player_id};
@@ -579,9 +561,11 @@ namespace
     class TransactionGuard final
     {
     public:
+        // 事务开启后登记连接，由守卫负责事务收尾。
         explicit TransactionGuard(MYSQL *connection) noexcept : connection_(connection)
         {
         }
+        // 事务仍活跃时尝试回滚，避免把未结束的事务留给调用方。
         ~TransactionGuard() noexcept
         {
             if (active_)
@@ -589,8 +573,10 @@ namespace
                 mysql_rollback(connection_);
             }
         }
+        // 独占事务的回滚责任，禁止拷贝守卫。
         TransactionGuard(const TransactionGuard &) = delete;
         TransactionGuard &operator=(const TransactionGuard &) = delete;
+        // 主动回滚并解除析构责任；事务已结束时直接返回成功。
         bool rollback() noexcept
         {
             if (!active_)
@@ -600,6 +586,7 @@ namespace
             active_ = false;
             return mysql_rollback(connection_) == 0;
         }
+        // 提交前解除析构回滚责任；提交失败或确认丢失时返回诊断信息。
         StepResult commit(CreateMatchFaultPoint fault_point)
         {
             active_ = false;
@@ -618,6 +605,7 @@ namespace
         bool active_{true};
     };
 
+    // 回滚后返回原结果；回滚失败时优先保留已有的连接错误。
     CreateMatchResult rollback_and_return(TransactionGuard &transaction, MYSQL *connection, CreateMatchResult result)
     {
         if (transaction.rollback() || result.state == CreateMatchStates::ConnectionError)
@@ -634,6 +622,7 @@ MatchRepository::MatchRepository(MYSQL *connection) noexcept : connection_(conne
 {
 }
 
+// 在同一事务中写入比赛、参与者及活动分配；相同请求可幂等重放。
 CreateMatchResult MatchRepository::create_match(const CreateMatchRequest &request, CreateMatchFaultPoint fault_point)
 {
     if (!is_valid_request(request))
@@ -650,7 +639,6 @@ CreateMatchResult MatchRepository::create_match(const CreateMatchRequest &reques
         return {failure.state, std::nullopt, failure.error};
     }
     TransactionGuard transaction(connection_);
-
     const CreationLookupResult first_creation = find_creation_for_update(connection_, request.create_request_id);
     if (!first_creation.step.ok())
     {
@@ -682,7 +670,6 @@ CreateMatchResult MatchRepository::create_match(const CreateMatchRequest &reques
         }
         return rollback_and_return(transaction, connection_, {CreateMatchStates::RequestConflict, std::nullopt, {}});
     }
-
     const MatchLookupResult existing_match = find_match_for_update(connection_, request.match_id);
     if (!existing_match.step.ok())
     {
@@ -697,7 +684,6 @@ CreateMatchResult MatchRepository::create_match(const CreateMatchRequest &reques
     {
         return rollback_and_return(transaction, connection_, {step.state, std::nullopt, step.error});
     }
-
     step = insert_match(connection_, request);
     if (!step.ok())
     {
@@ -721,7 +707,6 @@ CreateMatchResult MatchRepository::create_match(const CreateMatchRequest &reques
     {
         return rollback_and_return(transaction, connection_, {step.state, std::nullopt, step.error});
     }
-
     step = insert_active_assignment(connection_, request.match_id, request.first_player_id);
     if (!step.ok())
     {
@@ -740,8 +725,6 @@ CreateMatchResult MatchRepository::create_match(const CreateMatchRequest &reques
     {
         return rollback_and_return(transaction, connection_, {CreateMatchStates::SqlError, std::nullopt, {0, "故障注入：提交前"}});
     }
-
-    // 在提交前构造结果，确保复制请求 ID 时若抛出异常，事务仍可回滚。
     CreateMatchResult result{CreateMatchStates::Success, make_created_match(request), {}};
     step = transaction.commit(fault_point);
     if (!step.ok())
@@ -749,4 +732,125 @@ CreateMatchResult MatchRepository::create_match(const CreateMatchRequest &reques
         return {CreateMatchStates::CommitOutcomeUnknown, std::nullopt, step.error};
     }
     return result;
+}
+
+// 转换为查询分配的错误状态，保留原始 MySQL 错误码和信息。
+GetPendingAssignmentResult pending_assignment_failure(const StepResult &failure)
+{
+    if (failure.state == CreateMatchStates::ConnectionError)
+    {
+        return {GetPendingAssignmentStates::ConnectionError, std::nullopt, failure.error};
+    }
+    if (failure.state == CreateMatchStates::RetryableError)
+    {
+        return {GetPendingAssignmentStates::RetryableError, std::nullopt, failure.error};
+    }
+    return {GetPendingAssignmentStates::SqlError, std::nullopt, failure.error};
+}
+
+// 读取玩家的活动分配和对手；无分配返回 NotFound，残留分配或对手异常返回 DataError。
+GetPendingAssignmentResult MatchRepository::get_pending_assignment(std::uint64_t player_id)
+{
+    if (player_id <= 0)
+    {
+        return {GetPendingAssignmentStates::InvalidRequest, std::nullopt, {0, {"玩家 ID 不可用"}}};
+    }
+    if (connection_ == nullptr)
+    {
+        return {GetPendingAssignmentStates::ConnectionError, std::nullopt, {0, "MYSQL 连接失败"}};
+    }
+    MYSQL_STMT *new_statement = mysql_stmt_init(connection_);
+    if (new_statement == nullptr)
+    {
+        return pending_assignment_failure(connection_failure(connection_));
+    }
+    MysqlStatement statement(new_statement);
+    if (mysql_stmt_prepare(statement.get(), kFindPendingAssignmentSql, static_cast<unsigned long>(std::strlen(kFindPendingAssignmentSql))) != 0)
+    {
+        return pending_assignment_failure(statement_failure(statement.get()));
+    }
+    unsigned long long bound_player_id = static_cast<unsigned long long>(player_id);
+    MYSQL_BIND parameter_bind[1]{};
+    bind_unsigned_long_long(parameter_bind[0], bound_player_id);
+    if (mysql_stmt_bind_param(statement.get(), parameter_bind) != 0)
+    {
+        return pending_assignment_failure(statement_failure(statement.get()));
+    }
+    if (mysql_stmt_execute(statement.get()) != 0)
+    {
+        return pending_assignment_failure(statement_failure(statement.get()));
+    }
+    MysqlStatementResult result(statement.get());
+    std::array<char, 64> create_request_id_buffer{};
+    unsigned long create_request_id_length = 0;
+    bool create_request_id_is_null = false;
+    bool create_request_id_error = false;
+    std::array<char, 64> match_id_buffer{};
+    unsigned long match_id_length = 0;
+    bool match_id_is_null = false;
+    bool match_id_error = false;
+    unsigned long long opponent_player_id = 0;
+    bool opponent_player_id_is_null = false;
+    bool opponent_player_id_error = false;
+    MYSQL_BIND result_bind[3]{};
+    result_bind[0].buffer_type = MYSQL_TYPE_STRING;
+    result_bind[0].buffer = create_request_id_buffer.data();
+    result_bind[0].buffer_length = static_cast<unsigned long>(create_request_id_buffer.size());
+    result_bind[0].length = &create_request_id_length;
+    result_bind[0].is_null = &create_request_id_is_null;
+    result_bind[0].error = &create_request_id_error;
+    result_bind[1].buffer_type = MYSQL_TYPE_STRING;
+    result_bind[1].buffer = match_id_buffer.data();
+    result_bind[1].buffer_length = static_cast<unsigned long>(match_id_buffer.size());
+    result_bind[1].length = &match_id_length;
+    result_bind[1].is_null = &match_id_is_null;
+    result_bind[1].error = &match_id_error;
+    bind_unsigned_long_long(result_bind[2], opponent_player_id);
+    result_bind[2].is_null = &opponent_player_id_is_null;
+    result_bind[2].error = &opponent_player_id_error;
+    if (mysql_stmt_bind_result(statement.get(), result_bind) != 0)
+    {
+        return pending_assignment_failure(statement_failure(statement.get()));
+    }
+    const int fetch_state = mysql_stmt_fetch(statement.get());
+    if (fetch_state == MYSQL_NO_DATA)
+    {
+        return {GetPendingAssignmentStates::NotFound, std::nullopt, {}};
+    }
+    if (fetch_state == MYSQL_DATA_TRUNCATED)
+    {
+        return {GetPendingAssignmentStates::DataError, std::nullopt, {0, "活动分配字段被截断"}};
+    }
+    if (fetch_state != 0)
+    {
+        return pending_assignment_failure(statement_failure(statement.get()));
+    }
+    if (create_request_id_is_null || create_request_id_error || create_request_id_length == 0 ||
+        create_request_id_length > create_request_id_buffer.size())
+    {
+        return {GetPendingAssignmentStates::DataError, std::nullopt, {0, "创建请求 ID 无效"}};
+    }
+    if (match_id_is_null || match_id_error || match_id_length == 0 || match_id_length > match_id_buffer.size())
+    {
+        return {GetPendingAssignmentStates::DataError, std::nullopt, {0, "比赛 ID 无效"}};
+    }
+    if (opponent_player_id_is_null || opponent_player_id_error || opponent_player_id == 0)
+    {
+        return {GetPendingAssignmentStates::DataError, std::nullopt, {0, "对手 ID 无效"}};
+    }
+    PendingAssignment assignment{};
+    assignment.create_request_id = std::string(create_request_id_buffer.data(), static_cast<std::size_t>(create_request_id_length));
+    assignment.match_id = std::string(match_id_buffer.data(), static_cast<std::size_t>(match_id_length));
+    assignment.player_id = player_id;
+    assignment.opponent_player_id = static_cast<std::uint64_t>(opponent_player_id);
+    const int next_fetch_state = mysql_stmt_fetch(statement.get());
+    if (next_fetch_state == 0 || next_fetch_state == MYSQL_DATA_TRUNCATED)
+    {
+        return {GetPendingAssignmentStates::DataError, std::nullopt, {0, "比赛包含多名对手"}};
+    }
+    if (next_fetch_state != MYSQL_NO_DATA)
+    {
+        return pending_assignment_failure(statement_failure(statement.get()));
+    }
+    return {GetPendingAssignmentStates::Found, assignment, {}};
 }

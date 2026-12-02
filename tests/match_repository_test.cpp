@@ -874,6 +874,22 @@ TEST_F(MatchRepositoryDatabaseTest, ConcurrentOverlappingPairsCreateOnlyOneMatch
     EXPECT_EQ(*shared_assignment_count, 1U);
 }
 
+TEST_F(MatchRepositoryDatabaseTest, PendingAssignmentRejectsCompletedMatchWithActiveRows)
+{
+    const std::uint64_t seed = next_seed();
+    const CreateMatchRequest request{"D13-C-" + std::to_string(seed), "D13-M-" + std::to_string(seed), seed, seed + 1U};
+    MatchRowsCleanup cleanup(primary(), {request.match_id}, {request.first_player_id, request.second_player_id});
+    ASSERT_TRUE(insert_players(primary(), {request.first_player_id, request.second_player_id})) << mysql_error(primary());
+    MatchRepository repository(primary());
+    ASSERT_EQ(repository.create_match(request).state, CreateMatchStates::Success);
+    ASSERT_EQ(repository.get_pending_assignment(request.first_player_id).state, GetPendingAssignmentStates::Found);
+    ASSERT_TRUE(execute_sql(primary(), "UPDATE matches SET state = 1, completed_at = CURRENT_TIMESTAMP(6) WHERE match_id = '" +
+        request.match_id + "'")) << mysql_error(primary());
+    const GetPendingAssignmentResult result = repository.get_pending_assignment(request.first_player_id);
+    EXPECT_EQ(result.state, GetPendingAssignmentStates::DataError);
+    EXPECT_FALSE(result.assignment.has_value());
+}
+
 int main(int argc, char **argv)
 {
     ::testing::InitGoogleTest(&argc, argv);

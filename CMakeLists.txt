@@ -67,6 +67,18 @@ target_link_libraries(online_game_backend_match_queue
         online_game_backend_project_options
 )
 
+add_library(online_game_backend_lobby STATIC
+    lobby/lobby_service.cpp
+)
+
+target_link_libraries(online_game_backend_lobby
+    PUBLIC
+        online_game_backend_match_queue
+        online_game_backend_player_data
+    PRIVATE
+        online_game_backend_project_options
+)
+
 add_executable(online_game_backend_smoke apps/project_smoke_main.cpp)
 
 target_link_libraries(online_game_backend_smoke PRIVATE online_game_backend_project_options)
@@ -202,7 +214,7 @@ if(BUILD_TESTING)
 
     add_executable(online_game_backend_player_service_test tests/player_service_test.cpp)
     target_link_libraries(online_game_backend_player_service_test
-        PRIVATE online_game_backend_project_options online_game_backend_player_data GTest::gtest Threads::Threads
+        PRIVATE online_game_backend_project_options online_game_backend_player_data online_game_backend_lobby GTest::gtest Threads::Threads
     )
     gtest_discover_tests(online_game_backend_player_service_test PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
 endif()
